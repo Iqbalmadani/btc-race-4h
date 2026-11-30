@@ -9,9 +9,12 @@ Two sleeves, one position at a time (max_open_positions = 1):
   FLIP  - the trade-count sleeve. Buys a small dip (5-bar return <= -3 bps)
           in the same uptrend, size $100 (the minimum notional), and exits
           fast: take profit +40 bps, stop loss -30 bps, or after 8 bars.
-          Flips are roughly break-even on their own; they exist to keep the
-          bot trading regularly (the race needs >= 20 trades per 240 bars)
-          while the core waits for a genuine dip.
+          A quality guard skips the dust trades: a shallow dip (<= 10 bps)
+          in a weak uptrend (close < 15 bps above the 120-bar SMA) is noise,
+          not a setup, so the bot stays flat. Flips lose a little on their
+          own (-$4.31 on dev, vs -$6.77 before the guard); they exist to
+          keep the bot trading regularly (the race needs >= 20 trades per
+          240 bars) while the core waits for a genuine dip.
 
 Why this shape: the dev window is a noisy, slightly up-trending market
 (+1.04% over 24h, ~0.057% per-minute volatility). A round trip costs ~12 bps
@@ -51,6 +54,8 @@ FLIP_DIP_BPS = 3        # flip entry: 5-bar return <= -3 bps
 FLIP_TP_BPS = 40        # flip take profit
 FLIP_SL_BPS = 30        # flip stop loss
 FLIP_MAX_HOLD = 8       # flip forced exit after this many bars
+FLIP_SHALLOW_BPS = 10   # flip guard: a dip this shallow is noise unless the trend is strong
+FLIP_MIN_TREND_BPS = 15 # flip guard: skip shallow dips when close is < 15 bps above the SMA
 MAX_SLIP_BPS = 100      # max slippage the engine may accept (1%)
 
 
@@ -82,7 +87,8 @@ class Bot:
         # Flat: look for an entry. Need enough history for the SMA and the dip.
         if len(self.closes) < max(TREND_N, RWIN + 1) + 1:
             return []
-        if close <= self._sma():
+        sma = self._sma()
+        if close <= sma:
             return []  # no uptrend, stay flat
         ref = self.closes[-RWIN - 1]
         if close * BPS <= ref * (BPS - CORE_DIP_BPS):
@@ -92,6 +98,14 @@ class Bot:
                 self.flip_age = 0
                 return [self._buy(amount)]
         if close * BPS <= ref * (BPS - FLIP_DIP_BPS):
+            # FLIP quality guard: skip the dust trades. A flip only earns its
+            # ~12 bps round-trip cost when the dip is real or the trend is
+            # strong; a shallow dip (<= 10 bps) in a weak uptrend (close
+            # < 15 bps above the SMA) is noise, not a setup, so stay flat.
+            dip_bps = (ref - close) * BPS // ref
+            spread_bps = (close - sma) * BPS // sma
+            if dip_bps <= FLIP_SHALLOW_BPS and spread_bps < FLIP_MIN_TREND_BPS:
+                return []
             amount = min(FLIP_SIZE, state.cash)
             if amount >= 100 * USDC:
                 self.is_flip = True

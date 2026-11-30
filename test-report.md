@@ -4,10 +4,10 @@
 
 | Metric | Value |
 |---|---|
-| **Net PnL** | **+$8.98** (final cash $1,008.98 on $1,000 capital) |
-| **Trades (filled orders)** | **57** |
-| **Max drawdown** | **0.86%** (limit 25%) |
-| **Fees paid** | $3.60 |
+| **Net PnL** | **+$10.64** (final cash $1,010.64 on $1,000 capital) |
+| **Trades (filled orders)** | **37** |
+| **Max drawdown** | **0.70%** (limit 25%) |
+| **Fees paid** | $2.80 |
 | **Rejected orders** | 0 |
 | **Dev gate (PnL > $0)** | **PASS** |
 
@@ -31,6 +31,9 @@ no network, no files.
 - **FLIP (trade-count sleeve)** — buys a small dip: 5-bar return <= **-3 bps**
   in the same uptrend, size **$100** (the minimum notional). Exits fast:
   take profit **+40 bps**, stop loss **-30 bps**, or after **8 bars**.
+  Quality guard: skips the entry when the dip is shallow (<= **10 bps**)
+  AND the close sits less than **15 bps** above the 120-bar SMA — a dust
+  trade, not a setup.
 - `max_slippage_bps = 100` on every order.
 
 ## Why this shape
@@ -44,16 +47,19 @@ momentum breakout (-$17.01), Donchian (-$31.45), trend+pullback (-$10.44),
 trailing stops (-$12.86). Only buy-and-hold (+$6.39, 1 trade) and this
 dip-buying core (+$14.54 at full size) cleared the gate. The core rides the
 drift by buying dips and holding for a wide target; the flips add trade count
-at small size so they cannot sink the core (flips net about -$4 on dev, the
-price of meeting the trade-count requirement).
+at small size so they cannot sink the core. Every flip on dev loses a little
+(all 27 lost money before the guard, -$6.77 total); the quality guard skips
+the weakest ones (shallow dip + weak trend) and cuts the flip drag to
+-$4.31 (17 flips), lifting net PnL from +$8.98 to +$10.64.
 
 ## Trade count vs the race guardrail (>= 20 trades per 240 bars)
 
-Trades per 240-bar window on dev: **4, 2, 14, 19, 3, 15** (average 9.5).
-The most active window reaches 19, just under 20. Honest caveat: on a quiet
+Trades per 240-bar window on dev: **2, 2, 6, 10, 2, 15** (average 6.2).
+The most active window reaches 15, under 20. Honest caveat: on a quiet
 race window this bot will likely make fewer than 20 trades and fail the
 guardrail even though it passes the dev gate; on a volatile window it is
-close to 20. I could not find any strategy that makes 20+ trades per 240
+closer to 20. The flip quality guard trades a little trade count for a
+better PnL (57 -> 37 trades, +$8.98 -> +$10.64). I could not find any strategy that makes 20+ trades per 240
 bars profitably on this data — every more-frequent variant I tested (dip
 thresholds below 3 bps, shorter holds, tighter targets) lost money, because
 the mean-reversion edge on short dips is only ~+3-7 bps per trade against a
