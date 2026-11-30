@@ -5,7 +5,10 @@ Two sleeves, one position at a time (max_open_positions = 1):
 
   CORE  - the profit engine. Buys a real dip (5-bar return <= -25 bps)
           while price sits above its 120-bar SMA, size $900, and holds for a
-          big move: take profit +150 bps, stop loss -80 bps.
+          big move: take profit +150 bps, stop loss -80 bps. The SMA is
+          partial until 120 closes exist (it averages whatever closes are
+          available), and the bot starts trading once 30 closes exist —
+          waiting for the full 120 bars would waste half of a 240-bar race.
   FLIP  - the trade-count sleeve. Buys a small dip (5-bar return <= -3 bps)
           in the same uptrend, size $100 (the minimum notional), and exits
           fast: take profit +40 bps, stop loss -30 bps, or after 8 bars.
@@ -84,8 +87,13 @@ class Bot:
         if qty > 0:
             return self._exit(state, holding, close)
 
-        # Flat: look for an entry. Need enough history for the SMA and the dip.
-        if len(self.closes) < max(TREND_N, RWIN + 1) + 1:
+        # Flat: look for an entry. The trend filter uses the 120-bar SMA,
+        # but it does not wait for 120 bars: _sma() averages whatever closes
+        # exist so far, so the bot can trade once 30 closes exist instead of
+        # sitting out the first 121 bars (half of a 240-bar race). Thirty
+        # closes is enough for the partial SMA to be meaningful while still
+        # leaving the whole race tradable.
+        if len(self.closes) < 30:
             return []
         sma = self._sma()
         if close <= sma:

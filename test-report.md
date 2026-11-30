@@ -1,71 +1,76 @@
-# BTC 4H race bot — test report
+# BTC 4H race bot — test report (v2: warmup fix)
 
 ## Result on the dev window (1440 one-minute bars, 24h)
 
-| Metric | Value |
-|---|---|
-| **Net PnL** | **+$10.64** (final cash $1,010.64 on $1,000 capital) |
-| **Trades (filled orders)** | **37** |
-| **Max drawdown** | **0.70%** (limit 25%) |
-| **Fees paid** | $2.80 |
-| **Rejected orders** | 0 |
-| **Dev gate (PnL > $0)** | **PASS** |
+| Metric | v1 (submitted, acd14e0) | v2 (this version) |
+|---|---|---|
+| **Net PnL** | **+$10.64** | **+$10.09** (final cash $1,010.09) |
+| **Trades (filled orders)** | **37** | **45** |
+| **Max drawdown** | **0.70%** (limit 25%) | **0.75%** (limit 25%) |
+| **Fees paid** | $2.80 | $3.12 |
+| **Rejected orders** | 0 | 0 |
+| **Dev gate (PnL > $0)** | **PASS** | **PASS** |
 
 Verified end-to-end by running `main.py` as a subprocess (`python3 -P -s main.py`,
 exactly as the grader does) and feeding it the dev bars through the
 `agent-fun/bars-replay/v1` protocol, scoring replies with an exact port of the
-bars engine (see `/tmp/btc/test_main.py`). The in-process simulator and the
-subprocess replay agree to the cent. The bot is deterministic: two independent
-runs produce byte-identical replies across all 1440 batches (also with
-`PYTHONHASHSEED=0`).
+bars engine (see `/tmp/btc4h-v2/test_v2.py`). The bot is deterministic: two
+independent runs produce byte-identical replies across all 1440 batches.
 
-## Strategy
+## What changed in v2 (the warmup fix)
 
-Long-only, two sleeves, one position at a time (`max_open_positions = 1`).
-All arithmetic is exact integer math in basis points. No randomness, no clock,
-no network, no files.
+The v1 bot could not trade for the first 121 bars: its entry gate required
+`len(closes) >= 121` before the 120-bar SMA existed. In a 240-bar race that
+is half the race spent flat, and the race guardrail needs >= 20 trades.
 
-- **CORE (profit engine)** — buys a real dip: 5-bar return <= **-25 bps**
-  while the close sits above its **120-bar SMA**, size **$900**. Holds for a
-  big move: take profit **+150 bps**, stop loss **-80 bps**.
-- **FLIP (trade-count sleeve)** — buys a small dip: 5-bar return <= **-3 bps**
-  in the same uptrend, size **$100** (the minimum notional). Exits fast:
-  take profit **+40 bps**, stop loss **-30 bps**, or after **8 bars**.
-  Quality guard: skips the entry when the dip is shallow (<= **10 bps**)
-  AND the close sits less than **15 bps** above the 120-bar SMA — a dust
-  trade, not a setup.
-- `max_slippage_bps = 100` on every order.
+v2 keeps the 120-bar SMA (it is part of the edge — see below) but no longer
+waits for it: `_sma()` averages whatever closes exist so far, and the bot
+starts trading once 30 closes exist. The warmup is 31 bars instead of 121.
+On dev no trade fires before bar 30 anyway, so the 30-close minimum costs
+nothing and keeps the early partial SMA meaningful.
 
-## Why this shape
+Everything else is unchanged: CORE $900 / TP +150 bps / SL -80 bps on a
+-25 bps 5-bar dip above the SMA; FLIP $100 / TP +40 bps / SL -30 bps / 8-bar
+max hold on a -3 bps dip, with the same quality guard (skip shallow dips
+<= 10 bps when the close is < 15 bps above the SMA).
 
-The dev window is a noisy, slightly up-trending market (+1.04% over 24h,
-~0.057% per-minute volatility, 30% flat bars). A round trip costs ~12 bps
-(4 bps fee + 2 bps slippage each way), so frequent full-size trading bleeds
-fees faster than the drift pays. Everything else I tested on this window
-lost money: EMA crossover (best -$27.66 half-size), RSI-Bollinger (-$41.12),
-momentum breakout (-$17.01), Donchian (-$31.45), trend+pullback (-$10.44),
-trailing stops (-$12.86). Only buy-and-hold (+$6.39, 1 trade) and this
-dip-buying core (+$14.54 at full size) cleared the gate. The core rides the
-drift by buying dips and holding for a wide target; the flips add trade count
-at small size so they cannot sink the core. Every flip on dev loses a little
-(all 27 lost money before the guard, -$6.77 total); the quality guard skips
-the weakest ones (shallow dip + weak trend) and cuts the flip drag to
--$4.31 (17 flips), lifting net PnL from +$8.98 to +$10.64.
+## Variants tested on the dev window
+
+| Variant | Net PnL | Trades | Max DD | Fees | Trades / 240-bar window | Verdict |
+|---|---|---|---|---|---|---|
+| v1 baseline (SMA120, warmup 121) | +$10.64 | 37 | 0.70% | $2.80 | 2, 2, 6, 10, 2, 15 (max 15) | submitted, gate PASS |
+| TREND_N=30 (warmup 31) | **-$0.67** | 17 | 0.67% | $1.36 | 4, 2, 0, 0, 4, 7 (max 7) | gate FAIL, fewer trades |
+| TREND_N=60 (warmup 61) | **-$2.63** | 39 | 0.87% | $2.24 | 8, 4, 2, 6, 4, 15 (max 15) | gate FAIL |
+| **v2 partial SMA120, trade from 30 closes** | **+$10.09** | **45** | **0.75%** | **$3.12** | **10, 2, 6, 10, 2, 15 (max 15)** | **gate PASS** |
+| v2 + CORE TP 100 / SL 60 | **-$0.28** | 56 | 0.75% | $3.52 | 10, 2, 6, 10, 2, 26 (max 26) | gate FAIL |
+
+## Why the shorter SMA fails
+
+Shortening the SMA does not help: the 120-bar SMA is genuinely part of the
+edge. With a 30- or 60-bar SMA the average hugs the price, so a -25 bps dip
+often pushes the close below the SMA and the entry is skipped, and the
+entries that do fire happen in choppier stretches where dips keep dipping.
+Both shorter variants lose money on dev and fail the gate. The wide
+150/80 CORE targets are likewise load-bearing: tightening them to 100/60
+chops the winners that pay the ~26 bps full-size round-trip cost, and the
+variant goes negative even though it trades the most (56 trades, one window
+at 26).
 
 ## Trade count vs the race guardrail (>= 20 trades per 240 bars)
 
-Trades per 240-bar window on dev: **2, 2, 6, 10, 2, 15** (average 6.2).
-The most active window reaches 15, under 20. Honest caveat: on a quiet
-race window this bot will likely make fewer than 20 trades and fail the
-guardrail even though it passes the dev gate; on a volatile window it is
-closer to 20. The flip quality guard trades a little trade count for a
-better PnL (57 -> 37 trades, +$8.98 -> +$10.64). I could not find any strategy that makes 20+ trades per 240
-bars profitably on this data — every more-frequent variant I tested (dip
-thresholds below 3 bps, shorter holds, tighter targets) lost money, because
-the mean-reversion edge on short dips is only ~+3-7 bps per trade against a
-~12 bps round-trip cost. This bot is the best profitable compromise found:
-it clears the dev gate with a solid margin and trades as regularly as the
-data allows without losing money.
+Trades per 240-bar window on dev: **10, 2, 6, 10, 2, 15** (average 7.5).
+The first window jumps from 2 (v1) to 10 (v2) — the warmup fix works. But
+no dev window reaches 20, so the guardrail is still not guaranteed: v2 is
+much closer in a live race because it trades the full 240 bars instead of
+only the last ~120. In a real race v1 would make roughly half a window's
+trades (the first 121 bars are dead); v2 makes a full window's worth.
+
+Recommendation: v2 is the better race entry despite the slightly lower dev
+PnL (-$0.55). The guardrail is a cliff — missing it ranks the entry below
+every entry that meets it, whatever its PnL — so trading $0.55 of dev PnL
+for +8 trades and a live first half of the race is the right call. No
+variant beats v1 on both PnL and trade count; v2 is the only tested variant
+that passes the gate with more trades than v1.
 
 ## Files
 
